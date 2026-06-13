@@ -11,6 +11,7 @@ When the same prediction is priced differently on both platforms, we can:
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,6 +19,7 @@ from difflib import SequenceMatcher
 from typing import Optional
 
 from polymarket_client.models import Market, OrderBook, Opportunity, OpportunityType
+from core.resolution_guard import check_resolution_risk, allows_trade
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,10 @@ class MarketPair:
     kalshi_title: str
     similarity_score: float
     category: str = ""
+    # Polymarket on-chain condition id (0x...), kept so the resolution guard can
+    # reference the pair by the id Polymarket actually settles on. May be empty
+    # for pairs created before this field existed.
+    polymarket_condition_id: str = ""
     
     # Timestamps
     matched_at: datetime = field(default_factory=datetime.utcnow)
@@ -562,6 +568,7 @@ class MarketMatcher:
                         kalshi_title=best_match.title,
                         similarity_score=best_score,
                         category=category,
+                        polymarket_condition_id=poly_market.condition_id,
                     )
                     matches.append(pair)
                     self._matched_pairs[pair.pair_id] = pair
@@ -593,24 +600,45 @@ class CrossPlatformArbEngine:
         polymarket_taker_fee: float = 0.015,  # 1.5%
         kalshi_taker_fee: float = 0.01,  # ~1% estimate
         gas_cost: float = 0.02,  # Gas cost per order
+        resolution_guard_enabled: bool = False,
+        resolution_guard_strict: bool = False,
+        resolution_guard_api_key_env: str = "CROSSWIRE_API_KEY",
     ):
         """
         Initialize cross-platform arb engine.
-        
+
         Args:
             min_edge: Minimum edge required (after fees) to signal
             polymarket_taker_fee: Polymarket taker fee rate
             kalshi_taker_fee: Kalshi taker fee rate
             gas_cost: Estimated gas cost per order
+            resolution_guard_enabled: If True, run an advisory, fail-open
+                pre-trade resolution-risk check on each opportunity (see
+                core/resolution_guard.py). Off by default -- zero behaviour change.
+            resolution_guard_strict: If True, halt-on-uncertainty (only a
+                confirmed SAFE proceeds); if False, only a live BLOCK skips.
+            resolution_guard_api_key_env: Env var holding the free Crosswire key.
         """
         self.min_edge = min_edge
         self.polymarket_taker_fee = polymarket_taker_fee
         self.kalshi_taker_fee = kalshi_taker_fee
         self.gas_cost = gas_cost
-        
+
         self.matcher = MarketMatcher()
         self._opportunities: list[CrossPlatformOpportunity] = []
         self._opportunity_count = 0
+
+        # Resolution guard (advisory, fail-open, off by default).
+        self._resolution_guard_enabled = resolution_guard_enabled
+        self._resolution_guard_strict = resolution_guard_strict
+        self._resolution_guard_api_key_env = resolution_guard_api_key_env
+        if resolution_guard_enabled and not os.getenv(resolution_guard_api_key_env):
+            logger.warning(
+                "Resolution guard is enabled but no API key found in $%s. The REST "
+                "audit path requires a free key; without it the guard fails open and "
+                "does nothing. Get a free key at https://crosswire-api.com",
+                resolution_guard_api_key_env,
+            )
     
     def check_arbitrage(
         self,
@@ -738,9 +766,31 @@ class CrossPlatformArbEngine:
                 )
         
         if best_opp:
+            # Advisory, fail-open resolution-risk gate. A text-similar pair is not
+            # necessarily settlement-equivalent: the legs can diverge in the
+            # void/cancellation branch (UMA "No" vs a Kalshi "fair price"), turning
+            # the "hedge" into one open directional bet. Only fires when an edge
+            # actually exists, so it adds at most one short HTTP call per signal.
+            if self._resolution_guard_enabled:
+                check = check_resolution_risk(
+                    market_pair.polymarket_condition_id or market_pair.polymarket_id,
+                    market_pair.kalshi_ticker,
+                    outcome=best_opp.token,
+                    api_key=os.getenv(self._resolution_guard_api_key_env),
+                    strict=self._resolution_guard_strict,
+                )
+                if not allows_trade(check, strict=self._resolution_guard_strict):
+                    logger.warning(
+                        "Resolution guard %s on %s -- skipping. %s",
+                        check.verdict.upper(),
+                        market_pair.pair_id,
+                        check.finding or "legs may not be settlement-equivalent",
+                    )
+                    return None
+
             self._opportunities.append(best_opp)
             logger.info(f"🎯 CROSS-PLATFORM ARB: {best_opp}")
-        
+
         return best_opp
     
     def _create_opportunity(
