@@ -231,6 +231,41 @@ Detects when the same prediction is priced differently on Polymarket vs Kalshi:
 
 The bot uses **text similarity matching** to automatically find equivalent predictions across platforms.
 
+#### Optional: pre-trade resolution-risk guard
+
+Text similarity is not settlement equivalence. Two markets can score >0.9 similar
+and still resolve differently — e.g. on cancellation Polymarket (UMA) resolves a
+leg to **"No"** while the matched Kalshi market settles to **"a fair price"** per
+its rulebook. When that happens, the "hedge" the bot placed is one open
+directional bet — and these dangerous pairs are over-represented among the rare
+gaps that survive in an efficient market.
+
+`core/resolution_guard.py` adds an **optional, off-by-default** check between
+matching and execution. When enabled (`mode.resolution_guard_enabled: true`) it
+asks the free [Crosswire](https://crosswire-api.com) gate whether the two legs
+actually settle on the same thing. It is **advisory and fail-open**: if the gate
+is unreachable, slow, errors, or unauthenticated, the bot proceeds exactly as if
+the guard were absent. It sends only the two market references — never positions,
+sizes, or strategy.
+
+A real verdict from the gate on a live World Cup pair (Australia vs Türkiye,
+2026-06-14), where the legs are textually near-identical but not settlement-identical:
+
+```text
+poly 0xaaee502e… ("Australia")  vs  kalshi KXWCGAME-26JUN14AUSTUR-AUS ("Australia")
+  matching_confidence : 0.98        # text/label match: extremely high
+  semantically_fungible: false      # …but they do NOT settle on the same thing
+  execution_verdict   : block
+  finding (fatal): void_rule — void conditions differ: one leg resolves "No" on
+    cancellation while the other resolves "to a fair price". A core void
+    asymmetry can void one leg while the other settles.
+```
+
+With `resolution_guard_enabled: true` the bot logs this and skips the pair; with
+it `false` (the default), nothing changes. The REST audit path needs a free
+`X-API-Key` in `$CROSSWIRE_API_KEY` (a fully keyless path exists via the MCP tool
+at `/mcp`); without a key the guard fails open and does nothing.
+
 ### Bundle Arbitrage
 
 Detects when YES + NO tokens are mispriced within a single platform:

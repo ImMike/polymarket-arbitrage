@@ -103,6 +103,9 @@ class TradingBotWithDashboard:
             # Initialize cross-platform arbitrage engine
             self.cross_platform_engine = CrossPlatformArbEngine(
                 min_edge=self.config.trading.min_edge,
+                resolution_guard_enabled=self.config.mode.resolution_guard_enabled,
+                resolution_guard_strict=self.config.mode.resolution_guard_strict,
+                resolution_guard_api_key_env=self.config.mode.resolution_guard_api_key_env,
             )
             self.market_matcher = self.cross_platform_engine.matcher
             

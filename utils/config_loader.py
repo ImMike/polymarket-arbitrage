@@ -73,6 +73,11 @@ class ModeConfig:
     cross_platform_enabled: bool = True  # Enable cross-platform arbitrage (Polymarket + Kalshi)
     kalshi_enabled: bool = True  # Enable Kalshi market monitoring
     min_match_similarity: float = 0.6  # Minimum similarity score for market matching (0-1)
+    # Optional pre-trade resolution-risk gate (Crosswire). Off by default; when
+    # off the bot behaves exactly as before. See core/resolution_guard.py.
+    resolution_guard_enabled: bool = False
+    resolution_guard_strict: bool = False  # False: only BLOCK skips. True: require SAFE.
+    resolution_guard_api_key_env: str = "CROSSWIRE_API_KEY"
     dry_run_initial_balance: float = 10000.0
     simulate_fills: bool = True
     fill_probability: float = 0.8

@@ -84,7 +84,18 @@ mode:
   cross_platform_enabled: true    # Enable cross-platform arbitrage detection
   kalshi_enabled: true            # Enable Kalshi market monitoring
   min_match_similarity: 0.6       # Minimum similarity score for market matching (0-1)
-  
+
+  # Optional pre-trade resolution-risk gate (Crosswire). Off by default; when
+  # false the bot behaves exactly as before. Checks whether a text-matched
+  # Polymarket/Kalshi pair actually settles on the same thing before treating it
+  # as a hedge. Advisory + fail-open: an unreachable/unauthenticated gate never
+  # blocks a trade. The REST audit path needs a free key (X-API-Key) from
+  # https://crosswire-api.com placed in $CROSSWIRE_API_KEY; without it the guard
+  # fails open and does nothing.
+  resolution_guard_enabled: false      # opt-in
+  resolution_guard_strict: false       # false = only BLOCK skips; true = require SAFE
+  resolution_guard_api_key_env: "CROSSWIRE_API_KEY"
+
   # Dry run settings
   dry_run_initial_balance: 10000
   simulate_fills: true
