@@ -291,3 +291,92 @@ class TestEdgeCases:
         signals = arb_engine.analyze(state)
         assert isinstance(signals, list)
 
+    def test_gas_cost_amortized_per_share_not_per_unit_price(self):
+        """2-order Polygon gas ($0.04 total) is amortized across suggested_size shares."""
+        cfg = ArbConfig(
+            min_edge=0.01,
+            bundle_arb_enabled=True,
+            mm_enabled=False,
+            default_order_size=50.0,
+            min_order_size=5.0,
+            taker_fee_bps=0,
+            gas_cost_per_order=0.02,
+        )
+        engine = ArbEngine(cfg)
+        # Gross edge = 1.0 - (0.48 + 0.49) = 0.03 per share (3%).
+        # suggested_size = min(50 / 0.49, 100) = 100.0 shares.
+        # Amortized 2-leg gas = $0.04 / 100 = $0.0004/share -> net edge ~ 0.0296 >= 0.01.
+        order_book = create_order_book(
+            market_id="gas_market",
+            yes_bid=0.46,
+            yes_ask=0.48,
+            no_bid=0.47,
+            no_ask=0.49,
+            size=100.0,
+        )
+        signals = engine.analyze(create_market_state(order_book))
+        bundle_signals = [s for s in signals if s.opportunity and s.opportunity.is_bundle_arb]
+        assert len(bundle_signals) == 1
+        opp = bundle_signals[0].opportunity
+        expected_size = min(50.0 / 0.49, 100.0)
+        assert opp.edge == pytest.approx(0.03 - (0.04 / expected_size), abs=1e-6)
+
+    def test_thin_book_below_min_order_size_skipped(self, arb_engine: ArbEngine):
+        """Top-of-book depth below min_order_size must not overshoot available liquidity."""
+        order_book = create_order_book(
+            market_id="thin_market",
+            yes_bid=0.43,
+            yes_ask=0.45,
+            no_bid=0.48,
+            no_ask=0.50,
+            size=2.0,  # Below default min_order_size=5.0
+        )
+        signals = arb_engine.analyze(create_market_state(order_book))
+        bundle_signals = [s for s in signals if s.opportunity and s.opportunity.is_bundle_arb]
+        assert len(bundle_signals) == 0
+
+
+class TestPolymarketClientParsing:
+    """Tests for CLOB /book sorting and Gamma outcomes mapping."""
+
+    @pytest.mark.asyncio
+    async def test_fetch_token_orderbook_sorts_bbo_before_truncation(self, monkeypatch):
+        from polymarket_client.api import PolymarketClient
+
+        client = PolymarketClient(dry_run=True)
+
+        # Polymarket CLOB GET /book returns bids ascending (worst first, true best bid last)
+        # and asks descending (worst first, true best ask last).
+        raw_book = {
+            "bids": [{"price": f"{0.01 * i:.2f}", "size": "25"} for i in range(1, 16)],
+            "asks": [{"price": f"{1.00 - 0.01 * i:.2f}", "size": "30"} for i in range(1, 16)],
+        }
+
+        async def fake_request(*args, **kwargs):
+            return raw_book
+
+        monkeypatch.setattr(client, "_request", fake_request)
+        book = await client._fetch_token_orderbook("tok_yes", TokenType.YES)
+        assert len(book.bids.levels) == 10
+        assert len(book.asks.levels) == 10
+        assert book.best_bid == pytest.approx(0.15)
+        assert book.best_ask == pytest.approx(0.85)
+
+    def test_parse_market_respects_reversed_no_yes_outcomes(self):
+        from polymarket_client.api import PolymarketClient
+
+        client = PolymarketClient(dry_run=True)
+        market = client._parse_market(
+            {
+                "id": "m_reversed",
+                "conditionId": "0xabc",
+                "question": "Reversed outcomes market?",
+                "clobTokenIds": '["tok_no_first", "tok_yes_second"]',
+                "outcomes": '["No", "Yes"]',
+            }
+        )
+        assert market is not None
+        assert market.yes_token_id == "tok_yes_second"
+        assert market.no_token_id == "tok_no_first"
+
+

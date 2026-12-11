@@ -310,85 +310,88 @@ class ArbEngine:
         opportunity: Optional[Opportunity] = None
         
         # Check for bundle long opportunity (buy both for < $1)
-        # Must be profitable AFTER fees: 1.0 - total_ask - fees > min_edge
+        # Must be profitable AFTER fees and per-share amortized gas.
         gross_edge_long = 1.0 - total_ask
-        net_edge_long = gross_edge_long - fee_cost_long - gas_cost
-        
-        if net_edge_long >= self.config.min_edge:
-            edge = net_edge_long  # Use NET edge (after fees)
-            
-            # Calculate max size based on liquidity
-            yes_ask_size = order_book.yes.best_ask_size or 0
-            no_ask_size = order_book.no.best_ask_size or 0
-            max_size = min(yes_ask_size, no_ask_size)
-            
-            suggested_size = min(
+        yes_ask_size = order_book.yes.best_ask_size or 0
+        no_ask_size = order_book.no.best_ask_size or 0
+        max_size_long = min(yes_ask_size, no_ask_size)
+
+        if max_size_long >= self.config.min_order_size and max(best_ask_yes, best_ask_no) > 0:
+            suggested_size_long = min(
                 self.config.default_order_size / max(best_ask_yes, best_ask_no),
-                max_size
+                max_size_long,
             )
-            suggested_size = max(self.config.min_order_size, suggested_size)
-            
-            opportunity = Opportunity(
-                opportunity_id=f"bundle_long_{uuid.uuid4().hex[:8]}",
-                opportunity_type=OpportunityType.BUNDLE_LONG,
-                market_id=market_id,
-                edge=edge,
-                best_bid_yes=best_bid_yes,
-                best_ask_yes=best_ask_yes,
-                best_bid_no=best_bid_no,
-                best_ask_no=best_ask_no,
-                suggested_size=suggested_size,
-                max_size=max_size,
-                expires_at=datetime.utcnow() + timedelta(seconds=self.config.signal_expiry_seconds),
-            )
-            
-            self.stats.bundle_opportunities_detected += 1
-            logger.info(
-                f"Bundle LONG opportunity: {market_id} | "
-                f"total_ask={total_ask:.4f} | gross={gross_edge_long:.4f} | "
-                f"fees={fee_cost_long:.4f} | NET edge={edge:.4f} | size={suggested_size:.2f}"
-            )
-        
+            suggested_size_long = max(self.config.min_order_size, suggested_size_long)
+            gas_per_share_long = gas_cost / suggested_size_long
+            net_edge_long = gross_edge_long - fee_cost_long - gas_per_share_long
+
+            if net_edge_long >= self.config.min_edge:
+                edge = net_edge_long  # Use NET edge (after fees and per-share gas)
+                opportunity = Opportunity(
+                    opportunity_id=f"bundle_long_{uuid.uuid4().hex[:8]}",
+                    opportunity_type=OpportunityType.BUNDLE_LONG,
+                    market_id=market_id,
+                    edge=edge,
+                    best_bid_yes=best_bid_yes,
+                    best_ask_yes=best_ask_yes,
+                    best_bid_no=best_bid_no,
+                    best_ask_no=best_ask_no,
+                    suggested_size=suggested_size_long,
+                    max_size=max_size_long,
+                    expires_at=datetime.utcnow() + timedelta(seconds=self.config.signal_expiry_seconds),
+                )
+
+                self.stats.bundle_opportunities_detected += 1
+                logger.info(
+                    f"Bundle LONG opportunity: {market_id} | "
+                    f"total_ask={total_ask:.4f} | gross={gross_edge_long:.4f} | "
+                    f"fees={fee_cost_long:.4f} | gas/sh={gas_per_share_long:.4f} | "
+                    f"NET edge={edge:.4f} | size={suggested_size_long:.2f}"
+                )
+
         # Check for bundle short opportunity (sell both for > $1)
-        # Must be profitable AFTER fees: total_bid - 1.0 - fees > min_edge
+        # Must be profitable AFTER fees and per-share amortized gas.
         gross_edge_short = total_bid - 1.0
-        net_edge_short = gross_edge_short - fee_cost_short - gas_cost
-        
-        if opportunity is None and net_edge_short >= self.config.min_edge:
-            edge = net_edge_short  # Use NET edge (after fees)
-            
-            # Calculate max size based on liquidity
-            yes_bid_size = order_book.yes.best_bid_size or 0
-            no_bid_size = order_book.no.best_bid_size or 0
-            max_size = min(yes_bid_size, no_bid_size)
-            
-            suggested_size = min(
+        yes_bid_size = order_book.yes.best_bid_size or 0
+        no_bid_size = order_book.no.best_bid_size or 0
+        max_size_short = min(yes_bid_size, no_bid_size)
+
+        if (
+            opportunity is None
+            and max_size_short >= self.config.min_order_size
+            and max(best_bid_yes, best_bid_no) > 0
+        ):
+            suggested_size_short = min(
                 self.config.default_order_size / max(best_bid_yes, best_bid_no),
-                max_size
+                max_size_short,
             )
-            suggested_size = max(self.config.min_order_size, suggested_size)
-            
-            opportunity = Opportunity(
-                opportunity_id=f"bundle_short_{uuid.uuid4().hex[:8]}",
-                opportunity_type=OpportunityType.BUNDLE_SHORT,
-                market_id=market_id,
-                edge=edge,
-                best_bid_yes=best_bid_yes,
-                best_ask_yes=best_ask_yes,
-                best_bid_no=best_bid_no,
-                best_ask_no=best_ask_no,
-                suggested_size=suggested_size,
-                max_size=max_size,
-                expires_at=datetime.utcnow() + timedelta(seconds=self.config.signal_expiry_seconds),
-            )
-            
-            self.stats.bundle_opportunities_detected += 1
-            logger.info(
-                f"Bundle SHORT opportunity: {market_id} | "
-                f"total_bid={total_bid:.4f} | gross={gross_edge_short:.4f} | "
-                f"fees={fee_cost_short:.4f} | NET edge={edge:.4f} | size={suggested_size:.2f}"
-                f"total_bid={total_bid:.4f} | edge={edge:.4f} | size={suggested_size:.2f}"
-            )
+            suggested_size_short = max(self.config.min_order_size, suggested_size_short)
+            gas_per_share_short = gas_cost / suggested_size_short
+            net_edge_short = gross_edge_short - fee_cost_short - gas_per_share_short
+
+            if net_edge_short >= self.config.min_edge:
+                edge = net_edge_short  # Use NET edge (after fees and per-share gas)
+                opportunity = Opportunity(
+                    opportunity_id=f"bundle_short_{uuid.uuid4().hex[:8]}",
+                    opportunity_type=OpportunityType.BUNDLE_SHORT,
+                    market_id=market_id,
+                    edge=edge,
+                    best_bid_yes=best_bid_yes,
+                    best_ask_yes=best_ask_yes,
+                    best_bid_no=best_bid_no,
+                    best_ask_no=best_ask_no,
+                    suggested_size=suggested_size_short,
+                    max_size=max_size_short,
+                    expires_at=datetime.utcnow() + timedelta(seconds=self.config.signal_expiry_seconds),
+                )
+
+                self.stats.bundle_opportunities_detected += 1
+                logger.info(
+                    f"Bundle SHORT opportunity: {market_id} | "
+                    f"total_bid={total_bid:.4f} | gross={gross_edge_short:.4f} | "
+                    f"fees={fee_cost_short:.4f} | gas/sh={gas_per_share_short:.4f} | "
+                    f"NET edge={edge:.4f} | size={suggested_size_short:.2f}"
+                )
         
         if not opportunity:
             return None
