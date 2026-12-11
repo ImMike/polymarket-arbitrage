@@ -327,24 +327,40 @@ class PolymarketClient(BasePolymarketClient):
             
             # Parse clobTokenIds - JSON string like '["tokenId1","tokenId2"]'
             clob_token_ids_raw = data.get("clobTokenIds", "")
-            yes_token_id = ""
-            no_token_id = ""
-            
+            token_ids: list[str] = []
+
             if clob_token_ids_raw:
+                if isinstance(clob_token_ids_raw, list):
+                    token_ids = [str(t).strip() for t in clob_token_ids_raw]
+                else:
+                    try:
+                        parsed_tokens = json.loads(clob_token_ids_raw)
+                        if isinstance(parsed_tokens, list):
+                            token_ids = [str(t).strip() for t in parsed_tokens]
+                    except (json.JSONDecodeError, TypeError):
+                        token_ids = [t.strip() for t in str(clob_token_ids_raw).split(",") if t.strip()]
+
+            yes_token_id = token_ids[0] if len(token_ids) > 0 else ""
+            no_token_id = token_ids[1] if len(token_ids) > 1 else ""
+
+            # Align YES/NO token IDs with Gamma outcomes when ordered ["No", "Yes"]
+            outcomes_raw = data.get("outcomes", "")
+            outcomes: list[str] = []
+            if isinstance(outcomes_raw, list):
+                outcomes = [str(o).strip().lower() for o in outcomes_raw]
+            elif outcomes_raw:
                 try:
-                    # It's a JSON array string
-                    token_ids = json.loads(clob_token_ids_raw)
-                    if isinstance(token_ids, list):
-                        yes_token_id = str(token_ids[0]).strip() if len(token_ids) > 0 else ""
-                        no_token_id = str(token_ids[1]).strip() if len(token_ids) > 1 else ""
+                    parsed_outcomes = json.loads(outcomes_raw)
+                    if isinstance(parsed_outcomes, list):
+                        outcomes = [str(o).strip().lower() for o in parsed_outcomes]
                 except (json.JSONDecodeError, TypeError):
-                    # Fallback: try comma-separated
-                    token_ids = clob_token_ids_raw.split(",")
-                    yes_token_id = token_ids[0].strip() if len(token_ids) > 0 else ""
-                    no_token_id = token_ids[1].strip() if len(token_ids) > 1 else ""
-            
-            # Parse outcomes - JSON string like '["Yes", "No"]'
-            outcomes_str = data.get("outcomes", "")
+                    outcomes = []
+
+            if len(outcomes) >= 2 and len(token_ids) >= len(outcomes):
+                if "yes" in outcomes and "no" in outcomes:
+                    yes_token_id = token_ids[outcomes.index("yes")]
+                    no_token_id = token_ids[outcomes.index("no")]
+
             # Parse outcome prices - JSON string like '[0.65, 0.35]'
             outcome_prices_str = data.get("outcomePrices", "")
             
@@ -500,26 +516,30 @@ class PolymarketClient(BasePolymarketClient):
                 base_url=self.rest_url,
             )
             
-            # Parse bids and asks
+            # Parse bids and asks, then sort to true BBO before truncating.
+            # Polymarket CLOB GET /book returns bids ascending and asks descending.
             bids = []
             asks = []
-            
-            for bid in data.get("bids", [])[:10]:
-                bids.append(PriceLevel(
-                    price=float(bid.get("price", 0)),
-                    size=float(bid.get("size", 0)),
-                ))
-            
-            for ask in data.get("asks", [])[:10]:
-                asks.append(PriceLevel(
-                    price=float(ask.get("price", 0)),
-                    size=float(ask.get("size", 0)),
-                ))
-            
+
+            for bid in data.get("bids", []):
+                price = float(bid.get("price", 0))
+                size = float(bid.get("size", 0))
+                if price > 0 and size > 0:
+                    bids.append(PriceLevel(price=price, size=size))
+
+            for ask in data.get("asks", []):
+                price = float(ask.get("price", 0))
+                size = float(ask.get("size", 0))
+                if price > 0 and size > 0:
+                    asks.append(PriceLevel(price=price, size=size))
+
+            bids.sort(key=lambda level: level.price, reverse=True)
+            asks.sort(key=lambda level: level.price)
+
             return TokenOrderBook(
                 token_type=token_type,
-                bids=OrderBookSide(levels=bids),
-                asks=OrderBookSide(levels=asks),
+                bids=OrderBookSide(levels=bids[:10]),
+                asks=OrderBookSide(levels=asks[:10]),
             )
             
         except Exception as e:
